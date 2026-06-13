@@ -1,5 +1,5 @@
-ï»¿"""
-M6: Scanner Monitor - main scan orchestration: gap â†’ threshold â†’ triggered list.
+"""
+M6: Scanner Monitor - main scan orchestration: gap ¡ú threshold ¡ú triggered list.
 """
 from __future__ import annotations
 from dataclasses import dataclass, field
@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from src.ibkr.client import IBKRClient
 from src.market.gapper import classify_gap, GapStatus
+from src.scanner.dedup_daily import DailyDedupTable
 from src.scanner.threshold import compute_delta, is_triggered
 from src.config.loader import get_config, get_watchlists
 from src.utils.logger import logger
@@ -31,7 +32,7 @@ class ScanMonitor:
 
     def __init__(self, ibkr_client: IBKRClient):
         self._ibkr = ibkr_client
-        self._cooldown: dict[str, float] = {}
+        self._morning_triggered: DailyDedupTable = DailyDedupTable()
 
     def run_scan(self, is_morning: bool = True) -> List[TriggeredStock]:
         """
@@ -56,7 +57,7 @@ class ScanMonitor:
         logger.info(f"Fetching market data for {len(all_symbols)} symbols")
         snapshots = self._ibkr.get_market_data_batch(all_symbols)
 
-        # Two-stage filter: gap â†’ threshold
+        # Two-stage filter: gap ¡ú threshold
         for snap in snapshots:
             ticker = snap.ticker.upper()
             if ticker not in wl_map:
@@ -64,11 +65,10 @@ class ScanMonitor:
 
             wl_name, threshold_pct = wl_map[ticker]
 
-            # Cooldown check
-            now = time.time()
-            if ticker in self._cooldown:
-                if now - self._cooldown[ticker] < cfg.scanner.cooldown_minutes * 60:
-                    continue
+            # Same-day dedup: tickers triggered in morning are skipped at afternoon
+            if not is_morning and self._morning_triggered.contains(ticker):
+                logger.debug(f"{ticker}: already triggered in morning scan, skipping afternoon")
+                continue
 
             # Stage 1: Gap filter
             gap = classify_gap(snap)
@@ -100,7 +100,8 @@ class ScanMonitor:
                 gap_status=gap,
             )
             triggered.append(ts)
-            self._cooldown[ticker] = now
+            if is_morning:
+                self._morning_triggered.add(ticker)
             logger.info(f"Triggered: {ticker} ({wl_name}) delta={delta:+.2f}% gap={gap.value}")
 
         logger.info(f"Scan complete: {len(triggered)} stocks triggered")

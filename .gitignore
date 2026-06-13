@@ -1,0 +1,37 @@
+﻿# Python
+__pycache__/
+*.py[cod]
+*.so
+.venv/
+venv/
+*.egg-info/
+
+# IDE
+.vscode/
+.idea/
+*.sublime-workspace
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Environment
+.env
+.env.local
+
+# Output (keep dirs, ignore generated files)
+output/*.pdf
+output/*.json
+Investor_opportunity/*.pdf
+Investor_opportunity/*.md
+logs/*.json
+logs/*.log
+
+# Temp
+pdf_page_*.txt
+*.tmp
+
+# Keep directory structures
+!output/.gitkeep
+!Investor_opportunity/.gitkeep
+!logs/.gitkeep
