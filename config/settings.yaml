@@ -1,0 +1,54 @@
+﻿# IBKR Watchlist Monitor -- Settings
+markets:
+  us:
+    timezone: America/New_York
+    sessions:
+      morning: "10:00"
+      afternoon: "16:00"
+
+gap_indicator:
+  mode: directional
+  threshold_pct: 1.5
+  fill_ratio: 0.5
+
+cascade:
+  multi_wl_count: 4
+  multi_wl_each: 5
+  single_wl_count: 7
+
+scanner:
+  same_day_skip: true
+  cooldown_minutes: 30
+
+news:
+  timeout_seconds: 10
+  max_articles: 3
+  sources:
+    - ibkr
+    - newsapi
+    - yahoo_rss
+    - google_rss
+
+output:
+  path: output/
+  summary_line: true
+
+weekly_rating:
+  min_market_cap_b: 50
+  positive_pe_only: true
+  changes_only: true
+
+binder:
+  normalize_case: true
+
+deep_analysis:
+  model: gemini
+  auto_fallback: true
+  output_path: Investor_opportunity/
+  prompt_file: analyst.txt
+  max_user_select: 3
+  skip_on:
+    - major
+    - fundamental
+  structured_output: true
+  output_format: markdown
