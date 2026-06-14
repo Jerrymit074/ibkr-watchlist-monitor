@@ -227,11 +227,11 @@ class IBKRClient:
                 if isinstance(result, list) and len(result) > 0:
                     conid = result[0].get("conid")
                     if conid:
-                        self._conid_cache[sym.upper()] = conid
+                        self._conid_cache[sym.upper()] = int(conid)
             except Exception:
                 continue
 
-        return {s: c for s, c in self._conid_cache.items() if s in [x.upper() for x in symbols]}
+        return {s: c for s, c in self._conid_cache.items() if s.upper() in [x.upper() for x in symbols]}
 
     # ─── Market Data ────────────────────────────────────────
 
@@ -260,22 +260,29 @@ class IBKRClient:
             return [MarketSnapshot(ticker=sym) for sym in symbols]
 
         # Map conid back to symbol
-        conid_to_sym = {c: s for s, c in conid_map.items()}
+        conid_to_sym = {int(c): s for s, c in conid_map.items()}
         snapshots = []
         for item in raw if isinstance(raw, list) else []:
-            conid = item.get("conid", 0) or item.get("conidEx", "")
+            conid_raw = item.get("conid", 0) or item.get("conidEx", "")
+            conid = int(conid_raw) if conid_raw else 0
             sym = conid_to_sym.get(conid, "") or ""
             if not sym:
                 continue
 
+            # IBKR Gateway REST returns numeric field codes:
+            # 31=Last, 70=High, 71=Low, 72=Open, 7282/7282_raw=Volume, 7295=PrevClose
+            open_val = float(item.get("72", 0) or 0)
+            if open_val == 0:
+                open_val = float(item.get("31", 0) or 0)
+            vol_raw = item.get("7282_raw", item.get("7282", 0)) or 0
             snap = MarketSnapshot(
                 ticker=sym,
-                open=float(item.get("open", 0) or 0),
-                high=float(item.get("high", 0) or 0),
-                low=float(item.get("low", 0) or 0),
-                last=float(item.get("last", item.get("close", 0)) or 0),
-                prev_close=float(item.get("close_price", item.get("previousClose", 0)) or 0),
-                volume=int(item.get("volume", 0) or 0),
+                open=open_val,
+                high=float(item.get("70", 0) or 0),
+                low=float(item.get("71", 0) or 0),
+                last=float(item.get("31", 0) or 0),
+                prev_close=float(item.get("7295", 0) or 0),
+                volume=int(float(vol_raw)),
                 timestamp=datetime.now(_EST),
             )
             snapshots.append(snap)
