@@ -1,4 +1,4 @@
-﻿"""
+"""
 M7: Main Scheduler - APScheduler-based daily scan orchestrator.
 """
 from __future__ import annotations
@@ -165,7 +165,7 @@ class WatchlistMonitorApp:
         self._run_scan(is_morning=False)
 
     def _run_scan(self, is_morning: bool):
-        """Execute a full scan pipeline."""
+        """Execute a full scan pipeline (orchestrator only)."""
         if not is_trading_day():
             logger.info("Not a trading day. Skipping scan.")
             return
@@ -182,54 +182,106 @@ class WatchlistMonitorApp:
         # Phase 2: Cascade analysis
         mode, context = analyze(triggered)
 
-        # Phase 3: News (M9 parallel fetch �� M10 4-stage dedup) + Surface AI (M11)
-        news_text = self._fetch_news_real(mode, context)
+        # Phase 3: News (returns str for macro/sector, dict for stock)
+        news_data = self._fetch_news_real(mode, context)
         scan_time_str = scan_time.strftime("%Y-%m-%d %H:%M ET")
 
-        if mode == AnalysisMode.MACRO_MODE:
-            report = self._analyzer.analyze_macro(
-                affected_watchlists=context["affected_watchlists"],
-                triggered=triggered,
-                news_text=news_text,
-                scan_time=scan_time_str,
-            )
-        elif mode == AnalysisMode.SECTOR_MODE:
-            report = self._analyzer.analyze_sector(
-                sector_name=context["sector_name"],
-                stocks=context["stocks"],
-                news_text=news_text,
-                scan_time=scan_time_str,
-            )
-        else:
-            # STOCK_MODE: analyze each stock
-            reports = []
-            for ts in context["stocks"]:
-                r = self._analyzer.analyze_company(
-                    stock=ts,
-                    news_text=news_text,
-                    scan_time=scan_time_str,
-                )
-                reports.append(r)
-                # Generate individual PDF
-                if not r.error:
-                    generate_surface_pdf(r, scan_time, mode, len(context["stocks"]))
-            report = reports[0] if reports else None
+        # Phase 4: Dispatch to mode-specific handler
+        self._dispatch_analysis(mode, context, triggered, news_data, scan_time, scan_time_str)
 
-        # Generate surface PDF for macro/sector
-        if mode != AnalysisMode.STOCK_MODE and report and not report.error:
-            surface_path = generate_surface_pdf(report, scan_time, mode, len(triggered))
-
-            # Phase 4: Deep analysis (if applicable)
-            direction = "DOWN" if all(t.direction == "DOWN" for t in triggered) else "UP"
-            if self._deep_dispatcher.should_trigger(mode, direction, triggered):
-                logger.info("Triggering deep analysis pipeline...")
-                self._deep_dispatcher.run_deep_analysis_pipeline(
-                    mode=mode,
-                    triggered=triggered,
-                    surface_report_path=surface_path,
-                )
+        # Phase 5: Update D column (company counts) in Excel
+        self._update_wl_company_counts()
 
         logger.info(f"{'Morning' if is_morning else 'Afternoon'} scan complete.")
+
+    def _dispatch_analysis(
+        self, mode, context, triggered, news_data, scan_time, scan_time_str
+    ):
+        """Route triggered stocks to the correct analysis handler.
+        news_data: str for MACRO/SECTOR, dict[str,str] for STOCK.
+        """
+        if mode == AnalysisMode.MACRO_MODE:
+            self._handle_macro(context, triggered, news_data, scan_time, scan_time_str)
+        elif mode == AnalysisMode.SECTOR_MODE:
+            self._handle_sector(context, triggered, news_data, scan_time, scan_time_str)
+        else:
+            self._handle_stock(context, triggered, news_data, scan_time, scan_time_str)
+
+    def _handle_macro(self, context, triggered, news_text, scan_time, scan_time_str):
+        """MACRO_MODE: analyze across multiple watchlists."""
+        report = self._analyzer.analyze_macro(
+            affected_watchlists=context["affected_watchlists"],
+            triggered=triggered,
+            news_text=news_text,
+            scan_time=scan_time_str,
+        )
+        if not report.error:
+            surface_path = generate_surface_pdf(report, scan_time, AnalysisMode.MACRO_MODE, len(triggered))
+            self._conditionally_trigger_deep(AnalysisMode.MACRO_MODE, triggered, surface_path)
+
+    def _handle_sector(self, context, triggered, news_text, scan_time, scan_time_str):
+        """SECTOR_MODE: analyze a single sector/watchlist."""
+        report = self._analyzer.analyze_sector(
+            sector_name=context["sector_name"],
+            stocks=context["stocks"],
+            news_text=news_text,
+            scan_time=scan_time_str,
+        )
+        if not report.error:
+            surface_path = generate_surface_pdf(report, scan_time, AnalysisMode.SECTOR_MODE, len(triggered))
+            self._conditionally_trigger_deep(AnalysisMode.SECTOR_MODE, triggered, surface_path)
+
+    def _handle_stock(self, context, triggered, news_data, scan_time, scan_time_str):
+        """STOCK_MODE: analyze each triggered stock individually with per-ticker news."""
+        for ts in context["stocks"]:
+            # Use ticker-specific news if available, otherwise fallback to generic
+            if isinstance(news_data, dict):
+                ticker_news = news_data.get(ts.ticker, "No news articles available from sources.")
+            else:
+                ticker_news = news_data  # fallback for legacy callers
+            r = self._analyzer.analyze_company(
+                stock=ts,
+                news_text=ticker_news,
+                scan_time=scan_time_str,
+            )
+            if not r.error:
+                generate_surface_pdf(r, scan_time, AnalysisMode.STOCK_MODE, len(context["stocks"]))
+
+    def _conditionally_trigger_deep(self, mode, triggered, surface_path):
+        """Trigger deep analysis if conditions are met."""
+        direction = "DOWN" if all(t.direction == "DOWN" for t in triggered) else "UP"
+        if self._deep_dispatcher.should_trigger(mode, direction, triggered):
+            logger.info("Triggering deep analysis pipeline...")
+            self._deep_dispatcher.run_deep_analysis_pipeline(
+                mode=mode,
+                triggered=triggered,
+                surface_report_path=surface_path,
+            )
+
+    def _update_wl_company_counts(self):
+        """Write each watchlist's company count to Excel D column."""
+        try:
+            from src.config.loader import update_watchlist_company_counts
+            wl_counts: dict[str, int] = {}
+            ib_wls = self._ibkr.get_watchlists()
+            for wl in ib_wls:
+                wl_counts[wl.name] = len(wl.symbols)
+            if wl_counts:
+                update_watchlist_company_counts(wl_counts)
+        except Exception as e:
+            logger.debug(f"Failed to update company counts in Excel: {e}")
+
+        """Write each watchlist's company count to Excel D column."""
+        try:
+            from src.config.loader import update_watchlist_company_counts
+            wl_counts: dict[str, int] = {}
+            ib_wls = self._ibkr.get_watchlists()
+            for wl in ib_wls:
+                wl_counts[wl.name] = len(wl.symbols)
+            if wl_counts:
+                update_watchlist_company_counts(wl_counts)
+        except Exception as e:
+            logger.debug(f"Failed to update company counts in Excel: {e}")
 
     def _job_weekly_rating(self):
         """Weekly rating scan (Friday)."""
@@ -261,39 +313,97 @@ class WatchlistMonitorApp:
 
         logger.info(f"Weekly rating scan complete: {len(changes)} changes")
 
-    def _fetch_news_real(self, mode: AnalysisMode, context: dict) -> str:
-        """Real news pipeline: M9 (parallel fetch) �� M10 (4-stage dedup) �� formatted text."""
-        all_symbols = set()
-        keyword = None
+    def _fetch_news_real(self, mode: AnalysisMode, context: dict):
+        """Real news pipeline: M9 (parallel fetch) + M10 (4-stage dedup) + ticker-aware routing.
 
+        Returns:
+            - MACRO/SECTOR mode: str (all news as formatted text)
+            - STOCK mode: dict[str, str] ({ticker: ticker_specific_news_text})
+        """
         if mode == AnalysisMode.MACRO_MODE:
-            # Macro mode: search by keyword (macro events) not individual symbols
-            keyword = "macro economic market news"
+            return self._fetch_news_for_mode(keyword="macro economic market news")
         elif mode == AnalysisMode.SECTOR_MODE:
-            for ts in context.get("stocks", []):
-                all_symbols.add(ts.ticker)
-        else:  # STOCK_MODE
-            for ts in context.get("stocks", []):
-                all_symbols.add(ts.ticker)
+            tickers = [ts.ticker for ts in context.get("stocks", [])]
+            return self._fetch_news_for_mode(symbols=tickers)
+        else:
+            # STOCK_MODE: per-ticker news routing
+            tickers = [ts.ticker for ts in context.get("stocks", [])]
+            return self._fetch_news_per_ticker(tickers)
 
-        # M9: Fetch news from all sources in parallel
-        symbols_list = list(all_symbols) if all_symbols else []
+    def _fetch_news_for_mode(self, keyword: str = None, symbols: list[str] = None) -> str:
+        """Fetch and format news for MACRO/SECTOR modes (single text blob)."""
         raw_news = fetch_news_parallel(
             ibkr_client=self._ibkr,
-            symbols=symbols_list,
+            symbols=symbols or [],
             keyword=keyword,
             max_per_symbol=5,
         )
-
-        # M10: 4-stage dedup �� max 3 diverse articles
         deduped = dedup_news(raw_news, max_articles=3)
+        return self._format_news_items(deduped)
 
-        # Format for AI consumption
+    def _fetch_news_per_ticker(self, tickers: list[str]) -> dict[str, str]:
+        """
+        Fetch news for all tickers, then route each article to the ticker(s) it mentions.
+
+        Routing rules:
+        - Article mentions >=3 different tickers -> "shared pool" (add to every ticker as context)
+        - Article mentions 1-2 tickers -> assign to those specific tickers
+        - Article mentions no tickers -> shared pool
+
+        Each ticker gets: up to 2 specific articles + up to 1 shared article = max 3 total.
+        """
+        import re
+
+        # Fetch all news in parallel
+        raw_news = fetch_news_parallel(
+            ibkr_client=self._ibkr,
+            symbols=tickers,
+            keyword=None,
+            max_per_symbol=5,
+        )
+        deduped = dedup_news(raw_news, max_articles=len(tickers) * 3)
+
         if not deduped:
-            return "No news articles available from sources."
+            return {t: "No news articles available from sources." for t in tickers}
 
+        # Build ticker set for matching
+        ticker_set = {t.upper() for t in tickers}
+
+        # Categorize each article
+        shared_pool = []
+        per_ticker: dict[str, list] = {t: [] for t in tickers}
+
+        for item in deduped:
+            text = (item.title + " " + (item.summary or "")).upper()
+            mentioned = [t for t in ticker_set if re.search(r'\b' + re.escape(t) + r'\b', text)]
+            count = len(mentioned)
+            if count >= 3:
+                shared_pool.append(item)
+            elif count >= 1:
+                for t in mentioned:
+                    original_ticker = next(tk for tk in tickers if tk.upper() == t)
+                    per_ticker[original_ticker].append(item)
+            else:
+                shared_pool.append(item)
+
+        # Build per-ticker news: 2 specific + 1 shared (most recent first)
+        from datetime import datetime as dt
+        shared_sorted = sorted(shared_pool, key=lambda x: x.published or dt.min, reverse=True)
+        result = {}
+        for ticker in tickers:
+            specific = per_ticker[ticker][:2]
+            shared = [a for a in shared_sorted if a not in specific][:1]
+            combined = specific + shared
+            result[ticker] = self._format_news_items(combined)
+
+        return result
+
+    def _format_news_items(self, items) -> str:
+        """Format a list of NewsItem into AI-consumable text."""
+        if not items:
+            return "No news articles available from sources."
         lines = []
-        for i, item in enumerate(deduped, 1):
+        for i, item in enumerate(items, 1):
             source_tag = f"[{item.source}]" if item.source else ""
             date_str = item.published.strftime("%Y-%m-%d %H:%M") if item.published else ""
             lines.append(f"### Article {i}: {item.title} {source_tag} {date_str}")
@@ -302,3 +412,15 @@ class WatchlistMonitorApp:
             lines.append("")
         return "\n".join(lines)
 
+    def _update_wl_company_counts(self):
+        """Write each watchlist's company count to Excel D column."""
+        try:
+            from src.config.loader import update_watchlist_company_counts
+            wl_counts: dict[str, int] = {}
+            ib_wls = self._ibkr.get_watchlists()
+            for wl in ib_wls:
+                wl_counts[wl.name] = len(wl.symbols)
+            if wl_counts:
+                update_watchlist_company_counts(wl_counts)
+        except Exception as e:
+            logger.debug(f"Failed to update company counts in Excel: {e}")

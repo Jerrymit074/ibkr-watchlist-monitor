@@ -1,4 +1,4 @@
-﻿"""
+"""
 M6: Scanner Monitor - main scan orchestration: gap �� threshold �� triggered list.
 """
 from __future__ import annotations
@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 from src.market.gapper import classify_gap, GapStatus
 from src.scanner.dedup_daily import DailyDedupTable
 from src.scanner.threshold import compute_delta, is_triggered
-from src.config.loader import get_config, get_watchlists
+from src.config.loader import get_config, get_watchlists, load_watchlist_excel, append_watchlists_to_excel
 from src.utils.logger import logger
 
 
@@ -37,39 +37,63 @@ class ScanMonitor:
     def _build_wl_map(self) -> tuple[list[str], dict]:
         """
         Build symbol list and threshold map from IBKR live watchlists,
-        merging threshold_pct from config yaml (by WL name).
+        using Excel as the whitelist source of truth.
+
+        Excel columns: A=watchlist_name, B=threshold_pct (%), C=enabled (1/0)
+        - enabled=1 -- scanned with its threshold_pct
+        - enabled=0 -- excluded (skipped entirely)
+        - Not in Excel -- auto-appended with default threshold + enabled=1, skipped this scan
+
         Returns (all_symbols, wl_map) where wl_map[sym] = (wl_name, threshold_pct).
         """
-        from src.config.loader import get_watchlists as get_config_wl
+        from src.config.loader import load_watchlist_excel, append_watchlists_to_excel
 
-        # Get live watchlists from IBKR
+        # Step 1: Load whitelist from Excel
+        excel_wl = load_watchlist_excel()  # {name: (threshold_pct, enabled)}
+
+        # Step 2: Get live watchlists from IBKR
         ib_wls = self._ibkr.get_watchlists()
 
-        # Build IBKR name �� symbols map
-        wl_name_to_ib_symbols: dict[str, set] = {}
-        ib_sym_to_name: dict[str, str] = {}
+        # Step 3: Classify each IBKR watchlist against the Excel whitelist
+        new_names: set[str] = set()
+        enabled_wls: dict[str, float] = {}  # name -> threshold_pct (enabled only)
+
         for wl in ib_wls:
             name = wl.name
-            symbols_set = set(s.upper() for s in wl.symbols if s.strip())
-            wl_name_to_ib_symbols[name] = symbols_set
-            for sym in symbols_set:
-                ib_sym_to_name[sym] = name
+            if name in excel_wl:
+                threshold, enabled = excel_wl[name]
+                if enabled:
+                    enabled_wls[name] = threshold
+                else:
+                    logger.debug(f"Watchlist '{name}' disabled in Excel, skipping")
+            else:
+                # New watchlist -- will be appended to Excel after this scan
+                new_names.add(name)
+                logger.info(f"New watchlist discovered: '{name}' (will be added to Excel)")
 
-        # Build threshold map from config (matches by WL name)
-        config_wls = get_config_wl()
-        name_to_threshold: dict[str, float] = {}
-        for cwl in config_wls.watchlists:
-            name_to_threshold[cwl.name] = cwl.threshold_pct
+        # Step 4: Append new watchlists to Excel (with default threshold + enabled=1)
+        if new_names:
+            append_watchlists_to_excel(new_names)
 
-        # Merge: a symbol gets its WL's threshold_pct if the WL name matches config
+        # Step 5: Build symbol -> (wl_name, threshold) map for enabled watchlists
         all_symbols = []
         wl_map: dict[str, tuple[str, float]] = {}
-        for sym, wl_name in ib_sym_to_name.items():
-            threshold = name_to_threshold.get(wl_name, 5.0)  # default 5% if not in config
-            wl_map[sym] = (wl_name, threshold)
-            all_symbols.append(sym)
+        for wl in ib_wls:
+            name = wl.name
+            if name not in enabled_wls:
+                continue
+            threshold = enabled_wls[name]
+            for sym in wl.symbols:
+                s = sym.strip().upper()
+                if s:
+                    wl_map[s] = (name, threshold)
+                    all_symbols.append(s)
 
-        logger.info(f"Built WL map: {len(wl_map)} symbols across {len(ib_wls)} IBKR watchlists")
+        skipped = len(ib_wls) - len(enabled_wls) - len(new_names)
+        logger.info(
+            f"WL map built: {len(enabled_wls)} enabled, {skipped} disabled, "
+            f"{len(new_names)} new, {len(wl_map)} symbols total"
+        )
         return all_symbols, wl_map
 
     def run_scan(self, is_morning: bool = True) -> List[TriggeredStock]:

@@ -8,6 +8,7 @@ from datetime import datetime
 from src.ibkr.models import RatingChange
 from src.config.loader import get_config, get_watchlists
 from src.utils.logger import logger
+from src.ibkr.client import IBKRClient
 from src.rating.tracker import RatingTracker
 
 

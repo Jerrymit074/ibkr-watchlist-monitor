@@ -36,7 +36,9 @@ class AISurfaceAnalyzer:
     def __init__(self):
         cfg = get_config().deep_analysis
         self._client: Optional[OpenAI] = None
-        self._model = "gpt-4o"
+        # Map routing name to actual API model name
+        _model_map = {"deepseek": "deepseek-chat", "gemini": "gpt-4o"}
+        self._model = _model_map.get(cfg.model, "gpt-4o")
         self._max_retries = 3
         self._retry_delays = [1, 2, 4]
 

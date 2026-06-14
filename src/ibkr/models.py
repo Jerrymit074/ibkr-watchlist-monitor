@@ -9,13 +9,11 @@ from typing import Optional
 
 @dataclass
 class MarketSnapshot:
+    """Core market data needed for volatility monitoring (gap + threshold)."""
     ticker: str
-    open: float = 0.0
-    high: float = 0.0
-    low: float = 0.0
-    last: float = 0.0
-    prev_close: float = 0.0
-    volume: int = 0
+    open: float = 0.0         # Session open (for gap engine)
+    last: float = 0.0         # Latest price (for delta calculation)
+    prev_close: float = 0.0   # Previous close (baseline for both)
     timestamp: Optional[datetime] = None
 
 

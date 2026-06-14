@@ -23,6 +23,19 @@ from src.utils.logger import logger
 # Disable SSL warnings for self-signed certs
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
+# IBKR Gateway market data field codes
+# https://interactivebrokers.github.io/cpwebapi/endpoints
+_MARKET_FIELDS = {
+    "LAST_PRICE":      "31",    # Current last price
+    "HIGH":            "70",    # Session high
+    "LOW":             "71",    # Session low
+    "OPEN":            "72",    # Session open
+    "PREV_CLOSE":      "7295",  # Previous close
+    "ANALYST_NAME":    "6508",  # Analyst/consensus name
+    "ANALYST_RATING":  "6509",  # Analyst rating value
+    "PRICE_TARGET":    "6550",  # Consensus price target
+}
+
 _EST = pytz.timezone("US/Eastern")
 
 # Gateway base URL (Live: 5000, Paper: 5010)
@@ -210,33 +223,56 @@ class IBKRClient:
         ]
 
     def _resolve_conids(self, symbols: List[str]) -> dict[str, int]:
-        """Batch resolve symbols to conids via secdef/search."""
+        """Batch resolve symbols to conids in a single request.
+        IBKR Gateway supports comma-separated symbols in secdef/search.
+        """
         need_resolve = [s for s in symbols if s.upper() not in self._conid_cache]
         if not need_resolve:
             return {s.upper(): self._conid_cache[s.upper()] for s in symbols if s.upper() in self._conid_cache}
 
-        for sym in need_resolve:
-            try:
-                resp = self._session.post(
-                    f"{_GATEWAY_BASE}/iserver/secdef/search",
-                    json={"symbol": sym, "name": True, "secType": "STK"},
-                    verify=False,
-                    timeout=10,
-                )
-                result = resp.json()
-                if isinstance(result, list) and len(result) > 0:
-                    conid = result[0].get("conid")
-                    if conid:
-                        self._conid_cache[sym.upper()] = int(conid)
-            except Exception:
-                continue
+        try:
+            # Single batch request with comma-separated symbols
+            resp = self._session.post(
+                f"{_GATEWAY_BASE}/iserver/secdef/search",
+                json={"symbol": ",".join(need_resolve), "name": True, "secType": "STK"},
+                verify=False,
+                timeout=15,
+            )
+            result = resp.json()
+            items = result if isinstance(result, list) else result.get("data", [])
+            for item in items:
+                sym = item.get("symbol", "").upper()
+                conid = item.get("conid")
+                if sym and conid:
+                    self._conid_cache[sym] = int(conid)
+        except Exception as e:
+            logger.warning(f"Batch conid resolution failed, falling back to serial: {e}")
+            for sym in need_resolve:
+                try:
+                    resp = self._session.post(
+                        f"{_GATEWAY_BASE}/iserver/secdef/search",
+                        json={"symbol": sym, "name": True, "secType": "STK"},
+                        verify=False,
+                        timeout=10,
+                    )
+                    result = resp.json()
+                    items = result if isinstance(result, list) else result.get("data", [])
+                    if items:
+                        conid = items[0].get("conid")
+                        if conid:
+                            self._conid_cache[sym.upper()] = int(conid)
+                except Exception:
+                    continue
 
         return {s: c for s, c in self._conid_cache.items() if s.upper() in [x.upper() for x in symbols]}
 
     # ─── Market Data ────────────────────────────────────────
 
     def get_market_data_batch(self, symbols: List[str]) -> List[MarketSnapshot]:
-        """Fetch market data snapshots via Gateway REST API."""
+        """Fetch market data snapshots via Gateway REST API.
+        Only requests the 3 fields needed for volatility monitoring:
+        OPEN, LAST_PRICE, PREV_CLOSE.
+        """
         if not self.is_connected():
             raise ConnectionError("Not connected to Client Portal Gateway")
 
@@ -248,10 +284,16 @@ class IBKRClient:
             logger.warning("No conids resolved; returning empty snapshots")
             return [MarketSnapshot(ticker=sym) for sym in symbols]
 
+        # Only request: Open, Last Price, Prev Close
+        fields = [
+            _MARKET_FIELDS["OPEN"],
+            _MARKET_FIELDS["LAST_PRICE"],
+            _MARKET_FIELDS["PREV_CLOSE"],
+        ]
         try:
             resp = self._session.post(
                 f"{_GATEWAY_BASE}/iserver/marketdata/snapshot",
-                json={"conids": conids, "fields": ["31", "70", "71", "72", "73", "74", "75", "76", "6509", "6508"]},
+                json={"conids": conids, "fields": fields},
                 timeout=15,
             )
             raw = resp.json()
@@ -259,7 +301,7 @@ class IBKRClient:
             logger.warning(f"Market data request failed: {e}")
             return [MarketSnapshot(ticker=sym) for sym in symbols]
 
-        # Map conid back to symbol
+        # Map conid back to symbol and build snapshots
         conid_to_sym = {int(c): s for s, c in conid_map.items()}
         snapshots = []
         for item in raw if isinstance(raw, list) else []:
@@ -269,20 +311,12 @@ class IBKRClient:
             if not sym:
                 continue
 
-            # IBKR Gateway REST returns numeric field codes:
-            # 31=Last, 70=High, 71=Low, 72=Open, 7282/7282_raw=Volume, 7295=PrevClose
-            open_val = float(item.get("72", 0) or 0)
-            if open_val == 0:
-                open_val = float(item.get("31", 0) or 0)
-            vol_raw = item.get("7282_raw", item.get("7282", 0)) or 0
+            open_val = float(item.get(_MARKET_FIELDS["OPEN"], 0) or 0)
             snap = MarketSnapshot(
                 ticker=sym,
-                open=open_val,
-                high=float(item.get("70", 0) or 0),
-                low=float(item.get("71", 0) or 0),
-                last=float(item.get("31", 0) or 0),
-                prev_close=float(item.get("7295", 0) or 0),
-                volume=int(float(vol_raw)),
+                open=open_val if open_val != 0 else float(item.get(_MARKET_FIELDS["LAST_PRICE"], 0) or 0),
+                last=float(item.get(_MARKET_FIELDS["LAST_PRICE"], 0) or 0),
+                prev_close=float(item.get(_MARKET_FIELDS["PREV_CLOSE"], 0) or 0),
                 timestamp=datetime.now(_EST),
             )
             snapshots.append(snap)
@@ -341,7 +375,12 @@ class IBKRClient:
             # Use market data with analyst-specific fields
             resp = self._session.post(
                 f"{_GATEWAY_BASE}/iserver/marketdata/snapshot",
-                json={"conids": [conid], "fields": ["6508", "6509", "6550", "6551"]},
+                json={"conids": [conid], "fields": [
+                    _MARKET_FIELDS["ANALYST_NAME"],
+                    _MARKET_FIELDS["ANALYST_RATING"],
+                    _MARKET_FIELDS["PRICE_TARGET"],
+                    "6551",
+                ]},
                 timeout=10,
             )
             raw = resp.json()
@@ -349,13 +388,13 @@ class IBKRClient:
 
             # Parse analyst fields (field codes from IBKR API docs)
             changes = []
-            rating_text = item.get("6509", "")
-            target_text = item.get("6550", "")
+            rating_text = item.get(_MARKET_FIELDS["ANALYST_RATING"], "")
+            target_text = item.get(_MARKET_FIELDS["PRICE_TARGET"], "")
 
             if rating_text or target_text:
                 changes.append(RatingChange(
                     ticker=symbol,
-                    analyst=item.get("6508", "Consensus"),
+                    analyst=item.get(_MARKET_FIELDS["ANALYST_NAME"], "Consensus"),
                     old_rating=item.get("6508_old", ""),
                     new_rating=rating_text,
                     old_target=float(item.get("6550_old", 0) or 0),

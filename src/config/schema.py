@@ -1,4 +1,4 @@
-﻿"""
+"""
 M1: Config Schema - Pydantic models for config validation.
 """
 from __future__ import annotations
@@ -54,6 +54,11 @@ class WeeklyRatingConfig(BaseModel):
     changes_only: bool = True
 
 
+class WatchlistExcelConfig(BaseModel):
+    path: str = "config/watchlist_thresholds.xlsx"
+    default_threshold_pct: float = Field(ge=0.1, le=50.0, default=5.0)
+
+
 class BinderConfig(BaseModel):
     normalize_case: bool = True
 
@@ -78,6 +83,7 @@ class AppConfig(BaseModel):
     output: OutputConfig = Field(default_factory=OutputConfig)
     weekly_rating: WeeklyRatingConfig = Field(default_factory=WeeklyRatingConfig)
     binder: BinderConfig = Field(default_factory=BinderConfig)
+    watchlist_excel: WatchlistExcelConfig = Field(default_factory=WatchlistExcelConfig)
     deep_analysis: DeepAnalysisConfig = Field(default_factory=DeepAnalysisConfig)
 
 

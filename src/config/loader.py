@@ -126,3 +126,134 @@ def get_threshold_for_ticker(ticker: str) -> Optional[float]:
         if ticker.upper() in [s.upper() for s in wl.symbols]:
             return wl.threshold_pct
     return None
+
+# --- Watchlist Excel (openpyxl) ---
+
+def load_watchlist_excel() -> dict[str, tuple[float, bool]]:
+    """
+    Load watchlist thresholds from Excel.
+
+    Excel columns: A=watchlist_name, B=threshold_pct, C=enabled (1/0)
+    Returns: dict[name] = (threshold_pct, enabled)
+    Creates the Excel file with header row if it does not exist.
+    """
+    cfg = get_config().watchlist_excel
+    excel_path = Path(cfg.path)
+    if not excel_path.is_absolute():
+        excel_path = _CONFIG_DIR.parent / excel_path
+
+    if not excel_path.exists():
+        logger.info(f"Watchlist Excel not found, creating: {excel_path}")
+        _create_default_excel(excel_path)
+        return {}
+
+    try:
+        import openpyxl
+        wb = openpyxl.load_workbook(str(excel_path))
+        ws = wb.active
+        result: dict[str, tuple[float, bool]] = {}
+        for row in ws.iter_rows(min_row=2, max_col=3, values_only=True):
+            name = str(row[0]).strip() if row[0] else ""
+            if not name:
+                continue
+            threshold = float(row[1]) if row[1] is not None else cfg.default_threshold_pct
+            enabled_raw = row[2] if len(row) >= 3 else 1
+            enabled = bool(int(enabled_raw)) if enabled_raw is not None else True
+            result[name] = (threshold, enabled)
+        wb.close()
+        logger.info(f"Loaded {len(result)} watchlists from Excel")
+        return result
+    except Exception as e:
+        logger.error(f"Failed to read watchlist Excel: {e}")
+        return {}
+
+
+def append_watchlists_to_excel(new_names: set[str]) -> None:
+    """
+    Append newly discovered watchlist names to the Excel.
+    Each new entry gets default_threshold_pct and enabled=1.
+    """
+    if not new_names:
+        return
+
+    cfg = get_config().watchlist_excel
+    excel_path = Path(cfg.path)
+    if not excel_path.is_absolute():
+        excel_path = _CONFIG_DIR.parent / excel_path
+
+    try:
+        import openpyxl
+        if excel_path.exists():
+            wb = openpyxl.load_workbook(str(excel_path))
+        else:
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.append(["watchlist_name", "threshold_pct", "enabled"])
+        ws = wb.active
+        for name in sorted(new_names):
+            ws.append([name, cfg.default_threshold_pct, 1])
+        wb.save(str(excel_path))
+        wb.close()
+        logger.info(f"Appended {len(new_names)} new watchlists to Excel: {new_names}")
+    except Exception as e:
+        logger.error(f"Failed to write watchlist Excel: {e}")
+
+
+def _create_default_excel(path: Path) -> None:
+    """Create a new watchlist Excel with header row only."""
+    import openpyxl
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["watchlist_name", "threshold_pct", "enabled"])
+    wb.save(str(path))
+    wb.close()
+
+def update_watchlist_company_counts(counts: dict[str, int]) -> None:
+    """
+    Write each watchlist''s company count to column D of the watchlist Excel.
+    Column D header: ''company_count''
+
+    Args:
+        counts: dict of {watchlist_name: company_count}
+    """
+    if not counts:
+        return
+
+    cfg = get_config().watchlist_excel
+    excel_path = Path(cfg.path)
+    if not excel_path.is_absolute():
+        excel_path = _CONFIG_DIR.parent / excel_path
+
+    if not excel_path.exists():
+        logger.warning(f"Watchlist Excel not found, cannot update D column: {excel_path}")
+        return
+
+    try:
+        import openpyxl
+        wb = openpyxl.load_workbook(str(excel_path))
+        ws = wb.active
+
+        # Ensure D1 header
+        if ws.cell(1, 4).value != "company_count":
+            ws.cell(1, 4, "company_count")
+
+        # Build name -> row index map (skip header)
+        name_to_row: dict[str, int] = {}
+        for row in ws.iter_rows(min_row=2, max_col=1, values_only=False):
+            name = str(row[0].value).strip() if row[0].value else ""
+            if name:
+                name_to_row[name] = row[0].row
+
+        # Update D column for each known name
+        updated = 0
+        for name, count in counts.items():
+            if name in name_to_row:
+                ws.cell(name_to_row[name], 4, count)
+                updated += 1
+
+        wb.save(str(excel_path))
+        wb.close()
+        if updated:
+            logger.info(f"Updated company counts in Excel D column: {updated} watchlists")
+    except Exception as e:
+        logger.error(f"Failed to update D column in Excel: {e}")

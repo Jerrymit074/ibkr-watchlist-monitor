@@ -1,4 +1,4 @@
-﻿# IBKR Watchlist Monitor -- Settings
+# IBKR Watchlist Monitor -- Settings
 markets:
   us:
     timezone: America/New_York
@@ -37,6 +37,10 @@ weekly_rating:
   min_market_cap_b: 50
   positive_pe_only: true
   changes_only: true
+
+watchlist_excel:
+  path: config/watchlist_thresholds.xlsx
+  default_threshold_pct: 5.0
 
 binder:
   normalize_case: true
