@@ -1,4 +1,4 @@
-﻿"""M4: Market Session Engine - trading day detection and session timing."""
+"""M4: Market Session Engine - trading day detection and session timing."""
 from __future__ import annotations
 from datetime import datetime, time, timedelta
 from typing import Optional
@@ -19,20 +19,31 @@ def _ensure_initialized():
         _US_TZ = pytz.timezone(get_config().markets.us.timezone)
     if _XNYS is None:
         _XNYS = ec.get_calendar("XNYS")
+    # exchange_calendars 4.x+ uses zoneinfo internally; ensure our tz is compatible
+    # by making dates naive for the calendar call (it applies its own tz)
 
 
 def is_trading_day(date: Optional[datetime] = None) -> bool:
     """
     Check if the given date (or today in US Eastern) is a NYSE/NASDAQ trading day.
     Excludes weekends and US market holidays.
+    Uses naive datetime (date-only) for exchange_calendars compatibility.
     """
     _ensure_initialized()
     if date is None:
         date = current_et_time()
-    if date.tzinfo is None:
-        date = _US_TZ.localize(date)
-    session = _XNYS.session_open(date)
-    return session is not None
+    # exchange_calendars 4.x+ uses zoneinfo internally; pass a naive date for compatibility
+    naive_date = date.replace(tzinfo=None) if date.tzinfo else date
+    try:
+        session = _XNYS.session_open(naive_date)
+        return session is not None
+    except Exception:
+        # Fallback: try passing with tz stripped to date only
+        try:
+            session = _XNYS.session_open(naive_date.date())
+            return session is not None
+        except Exception:
+            return False
 
 
 def current_et_time() -> datetime:
@@ -74,3 +85,4 @@ def next_session_time() -> Optional[datetime]:
             return _US_TZ.localize(candidate)
 
     return None
+

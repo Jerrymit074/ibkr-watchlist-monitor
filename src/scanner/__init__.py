@@ -1,1 +1,3 @@
-﻿# src/scanner/__init__.py
+﻿"""
+Scanner package - shared types and exports.
+"""

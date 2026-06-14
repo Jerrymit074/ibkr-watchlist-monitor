@@ -4,7 +4,7 @@ M11: Surface AI Analyzer - routes to GPT-4o with mode-specific prompts.
 from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import List, Optional
-import json
+import json, os
 import time
 
 from openai import OpenAI
@@ -46,7 +46,7 @@ class AISurfaceAnalyzer:
             api_key = os.environ.get("OPENAI_API_KEY")
             if not api_key:
                 raise ValueError("OPENAI_API_KEY environment variable not set")
-            self._client = OpenAI(api_key=api_key)
+            self._client = OpenAI(api_key=api_key, base_url=os.environ.get("AZURE_ENDPOINT", ""))
         return self._client
 
     def _call_llm(self, prompt: str) -> str:

@@ -14,7 +14,8 @@ from src.market.session import is_trading_day, current_et_time, next_session_tim
 from src.ibkr.client import IBKRClient
 from src.scanner.monitor import ScanMonitor
 from src.scanner.cascade import analyze, AnalysisMode
-from src.scanner.dedup_daily import dedup_table
+from src.news.fetcher import fetch_news_parallel
+from src.news.deduper import dedup_news
 from src.analysis.analyzer import AISurfaceAnalyzer
 from src.report.generator import generate_surface_pdf
 from src.deep_analysis.dispatcher import DeepAnalysisDispatcher
@@ -123,7 +124,7 @@ class WatchlistMonitorApp:
         sys.exit(0)
 
     def _print_schedule(self):
-        """Dry-run mode: print schedule without executing."""
+        """Dry-run mode: print schedule and try to read live watchlists from Gateway."""
         cfg = get_config()
         morning = cfg.markets.us.sessions.morning
         afternoon = cfg.markets.us.sessions.afternoon
@@ -132,9 +133,27 @@ class WatchlistMonitorApp:
         print(f"  Mon-Fri {morning}: morning scan")
         print(f"  Mon-Fri {afternoon}: afternoon scan")
         print(f"  Fri {afternoon}: weekly rating scan")
-        print(f"Watchlists: {len(get_watchlists().watchlists)}")
-        for wl in get_watchlists().watchlists:
-            print(f"  {wl.name}: {len(wl.symbols)} symbols, threshold={wl.threshold_pct}%")
+
+        # Try reading live watchlists from Gateway
+        live_wls = None
+        try:
+            from src.ibkr.client import IBKRClient
+            gw = IBKRClient()
+            if gw.connect():
+                live_wls = gw.get_watchlists()
+                gw.disconnect()
+        except Exception as e:
+            logger.debug(f"Gateway not reachable: {e}")
+
+        if live_wls:
+            print(f"Watchlists (from Gateway): {len(live_wls)}")
+            for wl in live_wls:
+                threshold = cfg.deep_analysis.skip_on[0]  # placeholder
+                print(f"  {wl.name}: {len(wl.symbols)} symbols")
+        else:
+            print(f"Watchlists (from config): {len(get_watchlists().watchlists)}")
+            for wl in get_watchlists().watchlists:
+                print(f"  {wl.name}: {len(wl.symbols)} symbols, threshold={wl.threshold_pct}%")
         print(f"Next session: {next_session_time()}")
 
     def _job_morning_scan(self):
@@ -163,8 +182,8 @@ class WatchlistMonitorApp:
         # Phase 2: Cascade analysis
         mode, context = analyze(triggered)
 
-        # Phase 3: News + Surface AI (stub - full news pipeline in M9/M10)
-        news_text = self._fetch_news_stub(mode, context)
+        # Phase 3: News (M9 parallel fetch �� M10 4-stage dedup) + Surface AI (M11)
+        news_text = self._fetch_news_real(mode, context)
         scan_time_str = scan_time.strftime("%Y-%m-%d %H:%M ET")
 
         if mode == AnalysisMode.MACRO_MODE:
@@ -234,7 +253,7 @@ class WatchlistMonitorApp:
             mode=AnalysisMode.STOCK_MODE,
             analysis_text=f"Weekly Rating Report\n\n{len(changes)} analyst rating changes detected.\n\n"
                          + "\n".join(
-                             f"• {c['ticker']}: {c.get('old_rating', 'N/A')} → {c.get('new_rating', 'N/A')}"
+                             f"? {c['ticker']}: {c.get('old_rating', 'N/A')} �� {c.get('new_rating', 'N/A')}"
                              for c in changes
                          ),
         )
@@ -242,27 +261,44 @@ class WatchlistMonitorApp:
 
         logger.info(f"Weekly rating scan complete: {len(changes)} changes")
 
-    def _fetch_news_stub(self, mode: AnalysisMode, context: dict) -> str:
-        """Stub for news fetching (full implementation in M9/M10)."""
-        # Full news pipeline would be M9 (fetcher) → M10 (deduper)
-        # For now, return placeholder
+    def _fetch_news_real(self, mode: AnalysisMode, context: dict) -> str:
+        """Real news pipeline: M9 (parallel fetch) �� M10 (4-stage dedup) �� formatted text."""
         all_symbols = set()
+        keyword = None
+
         if mode == AnalysisMode.MACRO_MODE:
-            return "Macro news placeholder - full news pipeline to be connected (M9/M10)"
+            # Macro mode: search by keyword (macro events) not individual symbols
+            keyword = "macro economic market news"
         elif mode == AnalysisMode.SECTOR_MODE:
             for ts in context.get("stocks", []):
                 all_symbols.add(ts.ticker)
-        else:
+        else:  # STOCK_MODE
             for ts in context.get("stocks", []):
                 all_symbols.add(ts.ticker)
 
-        # Try fetching from IBKR
-        if self._ibkr and self._ibkr.is_connected():
-            news_items = []
-            for sym in list(all_symbols)[:5]:
-                items = self._ibkr.get_news_for_symbol(sym, max_items=3)
-                news_items.extend([item.title for item in items])
-            if news_items:
-                return "\n".join(news_items[:10])
+        # M9: Fetch news from all sources in parallel
+        symbols_list = list(all_symbols) if all_symbols else []
+        raw_news = fetch_news_parallel(
+            ibkr_client=self._ibkr,
+            symbols=symbols_list,
+            keyword=keyword,
+            max_per_symbol=5,
+        )
 
-        return "News data unavailable. IBKR connection may be inactive."
+        # M10: 4-stage dedup �� max 3 diverse articles
+        deduped = dedup_news(raw_news, max_articles=3)
+
+        # Format for AI consumption
+        if not deduped:
+            return "No news articles available from sources."
+
+        lines = []
+        for i, item in enumerate(deduped, 1):
+            source_tag = f"[{item.source}]" if item.source else ""
+            date_str = item.published.strftime("%Y-%m-%d %H:%M") if item.published else ""
+            lines.append(f"### Article {i}: {item.title} {source_tag} {date_str}")
+            if item.summary:
+                lines.append(item.summary)
+            lines.append("")
+        return "\n".join(lines)
+

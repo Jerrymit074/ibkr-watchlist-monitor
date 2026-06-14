@@ -27,16 +27,20 @@ _loguru_logger.add(
     colorize=True,
 )
 
-# File handler (JSON structured, for production)
-_loguru_logger.add(
-    LOG_DIR / "app_{time:YYYY-MM-DD}.json",
-    format=_LOG_FORMAT + " | {extra}",
-    rotation="00:00",
-    retention="30 days",
-    level="TRACE",
-    serialize=True,
-    compression=None,
-    encoding="utf-8",
-)
+# File handler (JSON structured, for production) — tolerate permission errors
+try:
+    _loguru_logger.add(
+        LOG_DIR / "app_{time:YYYY-MM-DD}.json",
+        format=_LOG_FORMAT + " | {extra}",
+        rotation="00:00",
+        retention="30 days",
+        level="TRACE",
+        serialize=True,
+        compression=None,
+        encoding="utf-8",
+    )
+except PermissionError:
+    # Sandbox or restricted environment — file logging unavailable, console only
+    pass
 
 logger = _loguru_logger

@@ -58,3 +58,6 @@ def analyze(triggered: List[TriggeredStock]) -> tuple[AnalysisMode, Dict]:
     # Default: STOCK_MODE
     logger.info(f"Cascade: STOCK_MODE - {len(triggered)} individual stocks")
     return AnalysisMode.STOCK_MODE, {"stocks": triggered}
+
+
+

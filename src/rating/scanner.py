@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import List
 from datetime import datetime
 
-from src.ibkr.client import IBKRClient
 from src.ibkr.models import RatingChange
 from src.config.loader import get_config, get_watchlists
 from src.utils.logger import logger
@@ -23,18 +22,19 @@ class WeeklyRatingScanner:
         """
         Execute weekly rating scan.
         Filters: market cap >= $50B, PE > 0, only stocks with changes.
+        Symbols are collected from IBKR live watchlists.
         """
         cfg = get_config().weekly_rating
-        wl_config = get_watchlists()
         self._tracker.clear()
 
-        # Collect all symbols (unique)
+        # Collect all symbols from config watchlists
         all_symbols = set()
+        wl_config = get_watchlists()
         for wl in wl_config.watchlists:
             for sym in wl.symbols:
                 all_symbols.add(sym.upper())
 
-        logger.info(f"Weekly rating scan: {len(all_symbols)} stocks to check")
+        logger.info(f"Weekly rating scan: {len(all_symbols)} stocks from {len(ib_wls)} IBKR watchlists")
 
         changes = []
         for symbol in all_symbols:

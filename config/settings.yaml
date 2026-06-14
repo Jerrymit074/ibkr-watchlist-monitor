@@ -42,7 +42,7 @@ binder:
   normalize_case: true
 
 deep_analysis:
-  model: gemini
+  model: deepseek
   auto_fallback: true
   output_path: Investor_opportunity/
   prompt_file: analyst.txt
