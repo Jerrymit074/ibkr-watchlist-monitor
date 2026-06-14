@@ -1,4 +1,4 @@
-﻿"""
+"""
 M17: Weekly Rating Scanner - Friday scan for analyst rating changes.
 """
 from __future__ import annotations
@@ -34,7 +34,7 @@ class WeeklyRatingScanner:
             for sym in wl.symbols:
                 all_symbols.add(sym.upper())
 
-        logger.info(f"Weekly rating scan: {len(all_symbols)} stocks from {len(ib_wls)} IBKR watchlists")
+        logger.info(f"Weekly rating scan: {len(all_symbols)} stocks")
 
         changes = []
         for symbol in all_symbols:
