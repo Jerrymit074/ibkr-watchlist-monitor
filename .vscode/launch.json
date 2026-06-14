@@ -1,0 +1,42 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Run Watchlist Monitor",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "/run.py",
+      "console": "integratedTerminal",
+      "cwd": "",
+      "envFile": "/.env",
+      "justMyCode": false
+    },
+    {
+      "name": "Dry Run (Check Schedule)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "/run.py",
+      "console": "integratedTerminal",
+      "cwd": "",
+      "envFile": "/.env",
+      "args": [
+        "--dry-run"
+      ],
+      "justMyCode": false
+    },
+    {
+      "name": "Run Tests",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "pytest",
+      "console": "integratedTerminal",
+      "cwd": "",
+      "envFile": "/.env",
+      "args": [
+        "tests/",
+        "-v"
+      ],
+      "justMyCode": false
+    }
+  ]
+}

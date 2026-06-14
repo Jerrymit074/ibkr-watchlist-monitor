@@ -1,0 +1,72 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Setup Virtual Environment",
+      "type": "shell",
+      "command": "python -m venv .venv",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "new"
+      }
+    },
+    {
+      "label": "Install Dependencies",
+      "type": "shell",
+      "command": ".venv\\Scripts\\pip install -r requirements.txt",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared"
+      },
+      "dependsOn": [
+        "Setup Virtual Environment"
+      ]
+    },
+    {
+      "label": "Setup .env File",
+      "type": "shell",
+      "command": "cmd /c if not exist .env copy .env.example .env",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent",
+        "panel": "shared"
+      }
+    },
+    {
+      "label": "Full Setup (One-Click)",
+      "type": "shell",
+      "command": "echo Setup Complete! Next: 1) Copy .env.example to .env and fill API keys 2) Start IBKR Gateway 3) Run with F5",
+      "dependsOn": [
+        "Setup Virtual Environment",
+        "Install Dependencies"
+      ],
+      "dependsOrder": "sequence",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared"
+      }
+    },
+    {
+      "label": "Dry Run",
+      "type": "shell",
+      "command": ".venv\\Scripts\\python run.py --dry-run",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared"
+      }
+    },
+    {
+      "label": "Open IBKR Gateway",
+      "type": "shell",
+      "command": "start https://localhost:5000",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "silent"
+      }
+    }
+  ]
+}

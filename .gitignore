@@ -7,7 +7,7 @@ venv/
 *.egg-info/
 
 # IDE
-.vscode/
+# .vscode/ is now committed for VS Code one-click setup
 .idea/
 *.sublime-workspace
 
