@@ -12,6 +12,42 @@ from src.config.schema import AppConfig, WatchlistsConfig
 from src.utils.logger import logger
 
 
+# --- Excel file lock (concurrent access protection) ---
+import time as _time
+
+def _acquire_excel_lock(excel_path: Path, timeout_seconds: int = 10) -> bool:
+    """
+    Acquire a .lock file before writing to Excel.
+    Prevents corruption when the user has the file open or multiple processes write simultaneously.
+    Returns True if lock acquired, False if timed out.
+    """
+    lock_path = excel_path.with_suffix(excel_path.suffix + ".lock")
+    deadline = _time.time() + timeout_seconds
+    while _time.time() < deadline:
+        try:
+            # Create lock file exclusively
+            lock_path.touch(exist_ok=False)
+            return True
+        except FileExistsError:
+            # Check if stale lock (>30s old)
+            try:
+                age = _time.time() - lock_path.stat().st_mtime
+                if age > 30:
+                    lock_path.unlink(missing_ok=True)
+                    continue
+            except OSError:
+                pass
+            _time.sleep(0.5)
+    logger.warning(f"Could not acquire Excel lock for {excel_path} within {timeout_seconds}s")
+    return False
+
+
+def _release_excel_lock(excel_path: Path) -> None:
+    """Release the .lock file after Excel write completes."""
+    lock_path = excel_path.with_suffix(excel_path.suffix + ".lock")
+    lock_path.unlink(missing_ok=True)
+
+
 _CONFIG_DIR = Path(__file__).resolve().parent.parent.parent / "config"
 _SETTINGS_PATH = _CONFIG_DIR / "settings.yaml"
 _WATCHLISTS_PATH = _CONFIG_DIR / "watchlists.yaml"
@@ -192,7 +228,14 @@ def append_watchlists_to_excel(new_names: set[str]) -> None:
         ws = wb.active
         for name in sorted(new_names):
             ws.append([name, cfg.default_threshold_pct, 1])
-        wb.save(str(excel_path))
+        if not _acquire_excel_lock(excel_path):
+            wb.close()
+            logger.warning("Skipping Excel append: could not acquire lock")
+            return
+        try:
+            wb.save(str(excel_path))
+        finally:
+            _release_excel_lock(excel_path)
         wb.close()
         logger.info(f"Appended {len(new_names)} new watchlists to Excel: {new_names}")
     except Exception as e:
@@ -251,7 +294,14 @@ def update_watchlist_company_counts(counts: dict[str, int]) -> None:
                 ws.cell(name_to_row[name], 4, count)
                 updated += 1
 
-        wb.save(str(excel_path))
+        if not _acquire_excel_lock(excel_path):
+            wb.close()
+            logger.warning("Skipping D column update: could not acquire lock")
+            return
+        try:
+            wb.save(str(excel_path))
+        finally:
+            _release_excel_lock(excel_path)
         wb.close()
         if updated:
             logger.info(f"Updated company counts in Excel D column: {updated} watchlists")

@@ -16,7 +16,10 @@ _CLASS_DIRS = {
     "C": "Company in-depth analysis results/Class_C",
 }
 
-_REPORT_PATTERN = re.compile(r"^(.+?)[_-](\d{4}-\d{2}-\d{2})\.docx$", re.IGNORECASE)
+# Flexible ticker extraction: 2+ uppercase ASCII letters at filename start, followed by any separator.
+# Supports: TICKER-YYYY-MM-DD.docx, TICKER description.docx, TICKER_report_YYYY-MM-DD.docx, etc.
+_TICKER_PATTERN = re.compile(r'^([A-Z]{2,})[-_ 一-鿿]')
+_DATE_PATTERN = re.compile(r'(\d{4}-\d{2}-\d{2})')
 
 
 def _resolve_class_dir(class_letter: str) -> Path:
@@ -31,36 +34,46 @@ def _resolve_class_dir(class_letter: str) -> Path:
 def find_report(ticker: str, directory: Path) -> Optional[Path]:
     """
     Find the most recent .docx report for a ticker in the given directory.
-    Ticker matching is case-insensitive.
+    Ticker matching is case-insensitive. Supports flexible filenames:
+      - LRCX-2026-06-01.docx     (ticker + date)
+      - TTI company report.docx  (ticker + Chinese description)
+      - LRCX_report_2026-06-01.docx (ticker + label + date)
+
     Returns the path or None if no match.
     """
     ticker_upper = ticker.upper()
-    candidates = []
+    candidates: list[tuple[datetime, Path]] = []
 
     if not directory.exists():
         logger.warning(f"Directory does not exist: {directory}")
         return None
 
     for f in directory.iterdir():
-        if not f.is_file() or not f.suffix.lower() == ".docx":
+        if not f.is_file() or f.suffix.lower() != ".docx":
             continue
-        m = _REPORT_PATTERN.match(f.name)
+        name = f.name
+        m = _TICKER_PATTERN.match(name)
         if not m:
             continue
         file_ticker = m.group(1).upper()
-        date_str = m.group(2)
-        if file_ticker == ticker_upper:
+        if file_ticker != ticker_upper:
+            continue
+        # Extract date if present, otherwise use min date for priority
+        date_match = _DATE_PATTERN.search(name)
+        if date_match:
             try:
-                dt = datetime.strptime(date_str, "%Y-%m-%d")
-                candidates.append((dt, f))
+                dt = datetime.strptime(date_match.group(1), "%Y-%m-%d")
             except ValueError:
-                candidates.append((datetime.min, f))
+                dt = datetime.min
+        else:
+            dt = datetime.min
+        candidates.append((dt, f))
 
     if not candidates:
-        logger.warning(f"No .docx report found for ticker {ticker} in {directory}")
+        logger.warning(f"No .docx report matched for ticker {ticker} in {directory}")
         return None
 
-    # Return the path with the most recent date
+    # Return the path with the most recent date (or first found if no dates)
     candidates.sort(key=lambda x: x[0], reverse=True)
     matched = candidates[0][1]
     logger.info(f"Found report for {ticker}: {matched}")
